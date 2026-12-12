@@ -101,3 +101,19 @@ Create a PostgreSQL role named after your Linux user. It has no password, so it 
 - **`role "<name>" does not exist`:** the role from step 2 wasn't created. Re-run the `createuser` command.
 - **TimescaleDB not listed in `\dx`:** check that `shared_preload_libraries` includes `timescaledb` in `postgresql.conf`, then restart.
 - **Only use this setup locally.** The role has no password, so don't expose the PostgreSQL port to a network.
+
+## Quick Commands:
+- `sudo service postgresql start`
+- `sudo service postgresql stop`
+- `sudo service postgresql status`
+
+- `psql -d lab -c '\dt'` or  
+- Run in prompt `psql -d lab` :  
+  `\dt` List tables in current schema  
+  `\dt *.*`	List tables across all schemas  
+  `\dx` show extensions  
+  `\d table_name`	Show table structure  
+  `\dt+`	List tables with additional details  
+  `\dn` 	List schemas  
+  `\l`  	List databases  
+  `\c database_name` 	Connect to a database  
