@@ -11,7 +11,11 @@ import psycopg
 
 def main() -> None:
     user = getpass.getuser()
-    with psycopg.connect(dbname="lab", user=user) as conn:
+    with psycopg.connect(
+        dbname="lab",
+        user=user,
+        host="/var/run/postgresql",
+    ) as conn:
         with conn.cursor() as cur:
             cur.execute("SHOW server_version;")
             print("PostgreSQL:", cur.fetchone()[0])

@@ -1,0 +1,37 @@
+
+Database: vehicle_registry
+Schema: registry
+Table: registrations
+
+Description:
+Stores vehicle registration records.
+
+Columns:
+- registration_id: bigint, primary key, automatically generated
+- record_type: varchar(10), record category (e.g. VEH, TRL, BOAT, SNOW)
+- vin: varchar(30), vehicle identification number
+- registration_class: varchar(20)
+- city: varchar(100)
+- state: char(2)
+- zip: varchar(10), ZIP code stored as text
+- county: varchar(100)
+- model_year: integer
+- make: varchar(50), vehicle manufacturer
+- body_type: varchar(50)
+- fuel_type: varchar(30)
+- unladen_weight: bigint
+- maximum_gross_weight: bigint
+- passengers: integer
+- reg_valid_date: date
+- reg_expiration_date: date
+- color: varchar(30), vehicle exterior color code, typically a two-character code, but not always. Values are codes, not necessarily full color names.
+- scofflaw_indicator: boolean
+- suspension_indicator: boolean
+- revocation_indicator: boolean
+- imported_at: timestamptz, defaults to current timestamp
+
+Primary key:
+- registration_id
+
+Indexes:
+- registrations_pkey: B-tree index on registration_id

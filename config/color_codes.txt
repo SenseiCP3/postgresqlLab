@@ -1,0 +1,44 @@
+
+VEHICLE COLOR REFERENCE
+Source: New York State DMV data dictionary
+
+Standard color codes:
+BK = Black
+BL = Blue
+BR = Brown
+GL = Gold
+GR = Green
+GY = Gray
+MR = Maroon
+OR = Orange
+PK = Pink
+PR = Purple
+RD = Red
+TN = Tan
+WH = White
+YW = Yellow
+
+Special codes:
+LT = Light modifier
+DK = Dark modifier
+NOCL = No Color
+
+Color interpretation rules:
+- A single standard code represents one color.
+- LT followed by a color code means Light [color].
+- DK followed by a color code means Dark [color].
+- Two standard color codes separated by / represent
+  a two-color vehicle.
+- NOCL represents No Color.
+
+Examples:
+GY = Gray
+YW = Yellow
+LT GY = Light Gray
+DK GY = Dark Gray
+RD/BK = Red and Black
+WH/BL = White and Blue
+
+Important:
+Use the exact stored color values when generating SQL.
+Do not invent color codes.

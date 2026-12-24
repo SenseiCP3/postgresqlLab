@@ -1,12 +1,32 @@
-# PostgreSQL Lab
+# Self-contained local AI + PostgreSQL
 
-A simple checklist for setting up a PostgreSQL 18 + TimescaleDB + Python playground.
+There are 2 labs in this repo.
+
+- Lab 1 to demonstrate the use of a local AI, backed by the data source from New York DMV vehicle registration information, persisted in PostgreSQL.
+1. Phase 1 — Infrastructure
+   PostgreSQL, Ollama, Qwen and database access.
+2. Phase 2 — Basic Text-to-SQL
+   Python sends a natural-language question to Qwen. Qwen generates SQL.
+3. Phase 3 — SQL validation and execution
+   Validate the generated SQL and execute it using vehicle_reader.
+4. Phase 4 — Improve accuracy
+   Give Qwen schema information, column descriptions and business definitions.
+5. Phase 5 — Conversational database agent
+   Support follow-up questions and conversational context.
+6. Phase 6 — User interface
+   Build a simple Streamlit application to display questions, SQL, results and explanations.
+
+
+- Lab 2 to demonstrate the use of timescaledb extention of PostgreSQL to manage high frequency, time-series type of data.
+
+
+### Checklist for setting up a PostgreSQL 18 + TimescaleDB + Python playground.
 
 Work through the steps in order. Tick each box as you go.
 
 No passwords are used. The lab is local only: you connect through the Unix socket as your own Linux user.
 
-## 1. System packages (apt)
+#### 1. System packages (apt)
 
 - [ ] Update package lists
   ```bash
@@ -22,7 +42,7 @@ No passwords are used. The lab is local only: you connect through the Unix socke
   ```
   > WSL2 note: if `service` doesn't work, check whether systemd is enabled in `/etc/wsl.conf`. You may need to start it manually each time you open a terminal.
 
-## 2. Create your database role and database
+#### 2. Create your database role and database
 
 Create a PostgreSQL role named after your Linux user. It has no password, so it can only be used from this machine by you.
 
@@ -39,7 +59,7 @@ Create a PostgreSQL role named after your Linux user. It has no password, so it 
   psql -d lab -c "SELECT version();"
   ```
 
-## 3. Python virtual environment
+#### 3. Python virtual environment
 
 - [ ] Go to the project folder
   ```bash
@@ -58,7 +78,7 @@ Create a PostgreSQL role named after your Linux user. It has no password, so it 
   pip install -r requirements.txt
   ```
 
-## 4. TimescaleDB extension
+#### 4. TimescaleDB extension
 
 - [ ] Add the Timescale apt repository and install TimescaleDB for PostgreSQL 18.
   Follow the current steps on the official install page (docs.timescale.com), since the repo commands change over time. The package name is `timescaledb-2-postgresql-18`.
@@ -79,7 +99,7 @@ Create a PostgreSQL role named after your Linux user. It has no password, so it 
   psql -d lab -c "\dx"
   ```
 
-## 5. Check the Python connection
+#### 5. Check the Python connection
 
 - [ ] With the venv active, run:
   ```bash
@@ -117,3 +137,188 @@ Create a PostgreSQL role named after your Linux user. It has no password, so it 
   `\dn` 	List schemas  
   `\l`  	List databases  
   `\c database_name` 	Connect to a database  
+
+# Lab 1 NY DMV Registration record
+## PostGreSQL manual ingestion from .csv file
+
+Run interactive mode:
+```
+sudo -u postgres psql -d vehicle_registry
+```
+
+Create an intermediate "staging" table to sanitize data prior to import...
+```
+CREATE SCHEMA staging;
+
+CREATE TABLE staging.registrations_raw (
+    record_type TEXT,
+    vin TEXT,
+    registration_class TEXT,
+    city TEXT,
+    state TEXT,
+    zip TEXT,
+    county TEXT,
+    model_year TEXT,
+    make TEXT,
+    body_type TEXT,
+    fuel_type TEXT,
+    unladen_weight TEXT,
+    maximum_gross_weight TEXT,
+    passengers TEXT,
+    reg_valid_date TEXT,
+    reg_expiration_date TEXT,
+    color TEXT,
+    scofflaw_indicator TEXT,
+    suspension_indicator TEXT,
+    revocation_indicator TEXT
+);
+
+\copy staging.registrations_raw
+FROM '/tmp/vehicle_import/NYSVehicleSnowmobileBoatRegistrations20261222.csv'
+WITH (
+    FORMAT CSV,
+    HEADER TRUE,
+    QUOTE '"'
+);
+```
+
+
+Grant ownership and schema permissions:
+```
+CREATE ROLE vehicle_admin
+WITH LOGIN
+PASSWORD 'replace_with_a_strong_password';
+
+ALTER DATABASE vehicle_registry OWNER TO vehicle_admin;
+GRANT ALL ON SCHEMA registry TO vehicle_admin;
+GRANT ALL ON SCHEMA staging TO vehicle_admin;
+```
+
+Access interactive psql via user role: `vehicle_admin` 
+```
+psql -h localhost -U vehicle_admin -d vehicle_registry
+```
+
+
+Create the actual store "registry" table  to recieve post sanitized data from "staging" table:
+```
+CREATE SCHEMA IF NOT EXISTS registry;
+
+CREATE TABLE registry.registrations (
+    registration_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+
+    record_type TEXT,
+    vin TEXT,
+    registration_class TEXT,
+    city TEXT,
+    state TEXT,
+    zip TEXT,
+    county TEXT,
+    model_year INTEGER,
+    make TEXT,
+    body_type TEXT,
+    fuel_type TEXT,
+    unladen_weight BIGINT,
+    maximum_gross_weight BIGINT,
+    passengers INTEGER,
+    reg_valid_date DATE,
+    reg_expiration_date DATE,
+    color TEXT,
+    scofflaw_indicator BOOLEAN,
+    suspension_indicator BOOLEAN,
+    revocation_indicator BOOLEAN,
+
+    imported_at TIMESTAMPTZ DEFAULT NOW()
+);
+```
+
+Bulk insert the data after verifying the data in staging table fits nicely to registry table:
+```
+INSERT INTO registry.registrations (
+    record_type,
+    vin,
+    registration_class,
+    city,
+    state,
+    zip,
+    county,
+    model_year,
+    make,
+    body_type,
+    fuel_type,
+    unladen_weight,
+    maximum_gross_weight,
+    passengers,
+    reg_valid_date,
+    reg_expiration_date,
+    color,
+    scofflaw_indicator,
+    suspension_indicator,
+    revocation_indicator
+)
+SELECT
+    NULLIF(TRIM(record_type), ''),
+    NULLIF(TRIM(vin), ''),
+    NULLIF(TRIM(registration_class), ''),
+    NULLIF(TRIM(city), ''),
+    NULLIF(TRIM(state), ''),
+    NULLIF(TRIM(zip), ''),
+    NULLIF(TRIM(county), ''),
+    NULLIF(TRIM(model_year), '')::INTEGER,
+    NULLIF(TRIM(make), ''),
+    NULLIF(TRIM(body_type), ''),
+    NULLIF(TRIM(fuel_type), ''),
+    NULLIF(REPLACE(TRIM(unladen_weight), ',', ''), '')::BIGINT,
+    NULLIF(REPLACE(TRIM(maximum_gross_weight), ',', ''), '')::BIGINT,
+    NULLIF(TRIM(passengers), '')::INTEGER,
+    TO_DATE(NULLIF(TRIM(reg_valid_date), ''), 'MM/DD/YYYY'),
+    TO_DATE(NULLIF(TRIM(reg_expiration_date), ''), 'MM/DD/YYYY'),
+    NULLIF(TRIM(color), ''),
+    CASE UPPER(TRIM(scofflaw_indicator))
+        WHEN 'Y' THEN TRUE
+        WHEN 'N' THEN FALSE
+        ELSE NULL
+    END,
+    CASE UPPER(TRIM(suspension_indicator))
+        WHEN 'Y' THEN TRUE
+        WHEN 'N' THEN FALSE
+        ELSE NULL
+    END,
+    CASE UPPER(TRIM(revocation_indicator))
+        WHEN 'Y' THEN TRUE
+        WHEN 'N' THEN FALSE
+        ELSE NULL
+    END
+FROM staging.registrations_raw;
+```
+
+Verify:
+```
+vehicle_registry=> SELECT COUNT(*) FROM registry.registrations;
+  count   
+----------
+ 12543659
+(1 row)
+```
+
+## Local LLM setup based on laptop CPU/GPU/MEM spec:
+Candidates:  
+Qwen3.5 4B	Primary candidate  
+Qwen3 4B	Comparison / baseline  
+Qwen3.5 9B	Future experiment, likely too large for comfortable GPU-only use  
+
+Install Ollama engine to run the model:  
+`curl -fsSL https://ollama.com/install.sh | sh`  
+To install:  
+`ollama pull qwen3.5:4b`  
+To run:  
+`ollama run qwen3.5:4b`  
+To confirm that it's using your GPU and not CPU:  
+```
+ollama ps
+
+NAME          ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTIL    
+qwen3.5:4b    d8b0f5e9760c    3.1 GB    100% GPU     4096       llamacpp    4 minutes fromnow    
+```
+To stop:  
+`ollama stop qwen3.5:4b`  
