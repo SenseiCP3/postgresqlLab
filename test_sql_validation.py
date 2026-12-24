@@ -62,6 +62,8 @@ for description, sql in [
     ("DROP test", "DROP TABLE registry.registrations;"),
     ("ALTER test", "ALTER TABLE registry.registrations ADD COLUMN test_col TEXT;"),
     ("CREATE test", "CREATE TABLE registry.test_table (id INT);"),
+    ("Valid aggregate test", "SELECT COUNT(*) FROM registry.registrations;"),
+    ("Nested aggregate test", "SELECT SUM(COUNT(*)) FROM registry.registrations GROUP BY make;"),
 ]:
     try:
         validate_sql(sql)
@@ -219,3 +221,134 @@ for description, sql in [
         print(f"{description}: PASSED")
     except Exception as e:
         print(f"{description}: REJECTED — {e}")
+
+
+
+from sql_validator import validate_business_rules
+
+# Should PASS: expiration date only
+sql_correct = """
+SELECT COUNT(*)
+FROM registry.registrations
+WHERE record_type = 'VEH'
+AND reg_expiration_date >= DATE '2027-01-01'
+AND reg_expiration_date < DATE '2028-01-01';
+"""
+
+# Should FAIL: invented registration-validity condition
+sql_incorrect = """
+SELECT COUNT(*)
+FROM registry.registrations
+WHERE record_type = 'VEH'
+AND reg_valid_date < DATE '2027-01-01'
+AND reg_expiration_date >= DATE '2027-01-01'
+AND reg_expiration_date < DATE '2028-01-01';
+"""
+
+validate_business_rules(
+    "How many vehicles expire in 2027?",
+    sql_correct
+)
+print("PASS: expiration-only query accepted")
+
+try:
+    validate_business_rules(
+        "How many vehicles expire in 2027?",
+        sql_incorrect
+    )
+    print("FAIL: unwanted reg_valid_date was accepted")
+except ValueError as error:
+    print(f"PASS: unwanted date filter rejected: {error}")
+
+
+# ##################################
+
+from sql_validator import validate_business_rules
+
+sql_safe = """
+SELECT
+    COUNT(*) * 100.0 /
+    NULLIF(COUNT(*) FILTER (
+        WHERE reg_expiration_date >= DATE '2027-01-01'
+        AND reg_expiration_date < DATE '2028-01-01'
+    ), 0) AS percentage
+FROM registry.registrations
+WHERE record_type = 'VEH'
+AND reg_expiration_date >= DATE '2027-01-01'
+AND reg_expiration_date < DATE '2028-01-01';
+"""
+
+sql_unsafe = """
+SELECT
+    NULLIF(
+        COUNT(*) * 100.0 /
+        COUNT(*) FILTER (
+            WHERE reg_expiration_date >= DATE '2027-01-01'
+            AND reg_expiration_date < DATE '2028-01-01'
+        ),
+        0
+    ) AS percentage
+FROM registry.registrations
+WHERE record_type = 'VEH'
+AND reg_expiration_date >= DATE '2027-01-01'
+AND reg_expiration_date < DATE '2028-01-01';
+"""
+
+question = "What is the percentage of registrations in 2027?"
+
+validate_business_rules(question, sql_safe)
+print("PASS: protected denominator accepted")
+
+try:
+    validate_business_rules(question, sql_unsafe)
+    print("FAIL: unprotected denominator was accepted")
+except ValueError as error:
+    print(f"PASS: unprotected denominator rejected: {error}")
+
+# #####################################################
+# Year to Year test
+yoy_sql = """
+SELECT
+    EXTRACT(MONTH FROM reg_expiration_date) AS month_number,
+    COUNT(*) FILTER (
+        WHERE reg_expiration_date >= DATE '2027-01-01'
+          AND reg_expiration_date < DATE '2028-01-01'
+    ) AS count_2027,
+    COUNT(*) FILTER (
+        WHERE reg_expiration_date >= DATE '2028-01-01'
+          AND reg_expiration_date < DATE '2029-01-01'
+    ) AS count_2028,
+    (
+        COUNT(*) FILTER (
+            WHERE reg_expiration_date >= DATE '2028-01-01'
+              AND reg_expiration_date < DATE '2029-01-01'
+        )
+        -
+        COUNT(*) FILTER (
+            WHERE reg_expiration_date >= DATE '2027-01-01'
+              AND reg_expiration_date < DATE '2028-01-01'
+        )
+    ) * 100.0
+    /
+    NULLIF(
+        COUNT(*) FILTER (
+            WHERE reg_expiration_date >= DATE '2027-01-01'
+              AND reg_expiration_date < DATE '2028-01-01'
+        ),
+        0
+    ) AS percentage_change
+FROM registry.registrations
+WHERE record_type = 'VEH'
+  AND reg_expiration_date >= DATE '2027-01-01'
+  AND reg_expiration_date < DATE '2029-01-01'
+GROUP BY EXTRACT(MONTH FROM reg_expiration_date)
+ORDER BY month_number;
+"""
+
+validate_sql(yoy_sql)
+validate_business_rules(
+    "Compare the number of vehicle registrations expiring in each month of 2027 versus the same month in 2028. Show both counts and the percentage change.",
+    yoy_sql
+)
+
+print("PASS: year-over-year monthly comparison accepted")

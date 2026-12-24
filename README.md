@@ -2,7 +2,7 @@
 
 There are 2 labs in this repo.
 
-- Lab 1 to demonstrate the use of a local AI, backed by the data source from New York DMV vehicle registration information, persisted in PostgreSQL.
+## Lab 1 -- to demonstrate the use of a local AI, backed by the data source from New York DMV vehicle registration information, persisted in PostgreSQL.
 1. Phase 1 — Infrastructure
    PostgreSQL, Ollama, Qwen and database access.
 2. Phase 2 — Basic Text-to-SQL
@@ -18,7 +18,27 @@ There are 2 labs in this repo.
 
 ![The natural-language workflow build out...](image.png)
 
-- Lab 2 to demonstrate the use of timescaledb extention of PostgreSQL to manage high frequency, time-series type of data.
+### Lesson learned:
+1. Invented filters: Qwen would add conditions the user never requested, such as arbitrary expiration-date ranges or registration-validity checks, so we introduced explicit prompt rules to prevent assumptions.
+2. Incorrect SQL structure: We encountered malformed or unexpected SQL, including issues with multiple SELECT statements, aliases, and percentage calculations; we strengthened SQL generation rules and validation.
+3. SQLGlot validation: We introduced SQLGlot to parse generated SQL and inspect its structure, enforce SELECT-only queries, restrict table access, reject unsafe statements, and apply row limits.
+4. Business-rule validation: We added custom checks beyond basic SQL syntax, including date-boundary validation for monthly and yearly percentage calculations, numerator/denominator relationships, and checks involving nested SQL expressions.
+5. Incorrect interpretation of business terminology: Qwen confused record categories, registration classes, and physical body types, so we introduced lookup references and explicit classification rules to guide its SQL generation.
+The bigger lesson: Qwen can generate syntactically valid SQL that is still logically wrong. We're building multiple guardrails—prompt instructions, structured lookup context, SQLGlot validation, and custom business-rule validation—to catch those mistakes before SQL reaches PostgreSQL.
+
+### Example User Prompts:
+- How many vehicle registrations are currently in the database?
+- How many vehicle registrations belong to each registration class?
+- What are the 10 most common vehicle makes in the database?
+- How many vehicle registrations are there for each body type?
+- How many vehicle registrations expire in each year?
+- How many vehicle registrations expire in each month of 2027?
+- What percentage of vehicle registrations expiring in 2027 expire in each month?
+- Compare vehicle registrations expiring in each month of 2027 with the same month in 2028. Show the registration count for each year and the percentage change for each month. List all twelve months in chronological order.
+- Which 10 counties have the highest number of vehicle registrations?
+- How many vehicle registrations are there for each fuel type?
+
+## Lab 2 -- to demonstrate the use of timescaledb extention of PostgreSQL to manage high frequency, time-series type of data.
 
 
 ### Checklist for setting up a PostgreSQL 18 + TimescaleDB + Python playground.

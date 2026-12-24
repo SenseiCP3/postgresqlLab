@@ -1,4 +1,3 @@
-
 import csv
 import re
 import requests
@@ -10,6 +9,8 @@ from sql_validator import (
     enforce_row_limit,
     validate_business_rules,
 )
+from sqlglot.errors import ParseError
+
 
 # ==================================================
 # CONFIGURATION
@@ -31,6 +32,7 @@ DB_CONFIG = {
 
 STATEMENT_TIMEOUT = "30s"
 MAX_ROWS = 500
+MAX_EXPLANATION_ROWS = 20
 
 COLOR_VARIANTS = {
     "black": ["BK", "LT BK", "DK BK"],
@@ -55,7 +57,6 @@ COLOR_VARIANTS = {
 # CONFIGURATION LOADING
 # ==================================================
 
-
 def load_configuration():
     schema_path = CONFIG_DIR / "vehicle_schema.txt"
     lookup_path = CONFIG_DIR / "vehicle_make_lookup.csv"
@@ -76,7 +77,6 @@ def load_configuration():
         registration_lookup = list(csv.DictReader(file))
 
     return schema, manufacturer_lookup, registration_lookup
-
 
 
 # ==================================================
@@ -250,6 +250,38 @@ DATABASE-SPECIFIC INFORMATION:
 - Do not change the default record_type = 'VEH' for ordinary
   vehicle questions.
 
+YEAR-OVER-YEAR MONTHLY COMPARISON RULES:
+- When the user asks to compare each month across two or more
+  years, return one row per calendar month.
+- Group by EXTRACT(MONTH FROM the requested date column).
+- Use conditional aggregation with COUNT(*) FILTER to calculate
+  each year's count separately.
+- Calculate percentage change for each month independently.
+- Do not return annual totals when the user explicitly requests
+  month-by-month comparisons.
+- Use NULLIF to protect percentage calculations from division
+  by zero.
+- Sort results by month number in ascending order.
+
+YEAR-OVER-YEAR MONTHLY COMPARISON — STRICT SQL RULES:
+
+- Use COUNT(*) FILTER (...) to calculate each year's monthly count.
+- Use ordinary conditional aggregation. Do NOT use window functions.
+- NEVER use SUM(COUNT(*)) OVER (...), nested aggregate functions, or PARTITION BY for this comparison.
+- Group by EXTRACT(MONTH FROM reg_expiration_date).
+- Include one outer WHERE clause restricting the date range from the first year's January 1 (inclusive) through the year after the second year's January 1 (exclusive).
+- Include record_type = 'VEH' in the outer WHERE clause.
+- Each yearly count must have its own FILTER with the correct calendar-year boundaries.
+- Calculate percentage change using this exact mathematical structure:
+
+  (later_year_count - earlier_year_count) * 100.0
+  / NULLIF(earlier_year_count, 0)
+
+- NULLIF MUST wrap the earlier-year count, not the numerator, subtraction, or entire percentage calculation.
+- Do not reverse the subtraction.
+- Repeat the COUNT(*) FILTER expression inside the percentage calculation if necessary. Do not rely on a SELECT alias inside another SELECT expression.
+- Return one row per calendar month, ordered by month number ascending.
+
 DATABASE SCHEMA:
 {schema}
 
@@ -303,7 +335,7 @@ def generate_sql(question, system_prompt):
         }
     ]
 
-    return ask_ollama(messages)
+    return ask_ollama(messages, num_predict=768)
 
 
 # ==================================================
@@ -315,8 +347,19 @@ def execute_sql(sql, question):
     print("\nGenerated SQL before validation:")
     print(sql)
 
-    validate_sql(sql)
-    validate_business_rules(question, sql)
+    try:
+        validate_sql(sql)
+        validate_business_rules(question, sql)
+
+    except ParseError as error:
+        raise ValueError(
+            f"Generated SQL is malformed and could not be parsed: {error}"
+        ) from error
+
+    except ValueError as error:
+        raise ValueError(
+            f"SQL validation failed: {error}"
+        ) from error
 
     sql = enforce_row_limit(sql, max_rows=MAX_ROWS)
 
@@ -339,6 +382,7 @@ def execute_sql(sql, question):
             cur.execute(sql)
 
             rows = cur.fetchmany(MAX_ROWS)
+
             columns = [
                 description.name
                 for description in cur.description
@@ -351,17 +395,33 @@ def execute_sql(sql, question):
 
     print("\nQuery Results:")
     print("-" * 50)
+
     for row in result_data:
         print(row)
+
     print("-" * 50)
 
     return sql, result_data
+
 
 # ==================================================
 # RESULT EXPLANATION
 # ==================================================
 
-def explain_results(question, sql, result_data):
+def explain_results(question, result_data):
+    """
+    Ask the LLM to explain small query results.
+
+    Large result sets are not sent to the LLM.
+    They remain available for structured presentation.
+    """
+
+    if not result_data:
+        return "No matching records were found."
+
+    if len(result_data) > MAX_EXPLANATION_ROWS:
+        return None
+
     system_prompt = """
 You are a database results assistant.
 
@@ -369,9 +429,9 @@ Explain database query results in clear, natural English.
 
 RULES:
 1. Answer the user's original question using only supplied results.
-2. Never invent, estimate, or change numbers.
-3. Do not claim information that the results do not establish.
-4. If results are empty, say no matching records were found.
+2. Treat database values as authoritative.
+3. Never invent or modify numerical values.
+4. Do not claim information that the results do not establish.
 5. Keep the answer concise and easy to understand.
 6. Do not generate SQL.
 """
@@ -380,18 +440,21 @@ RULES:
 Original question:
 {question}
 
-Executed SQL:
-{sql}
-
 Database results:
 {result_data}
 
-Explain these results.
+Explain these results concisely.
 """
 
     return ask_ollama([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt}
+        {
+            "role": "system",
+            "content": system_prompt
+        },
+        {
+            "role": "user",
+            "content": user_prompt
+        }
     ], num_predict=512)
 
 
@@ -415,14 +478,18 @@ def main():
             question,
             manufacturer_lookup
         )
+
         manufacturer_reference = build_manufacturer_reference(
             manufacturer_matches
         )
+
         print("\nRetrieved manufacturer context:")
         print(manufacturer_reference)
 
         color_matches = find_color_matches(question)
+
         color_reference = build_color_reference(color_matches)
+
         print("\nRetrieved color context:")
         print(color_reference)
 
@@ -430,9 +497,11 @@ def main():
             question,
             registration_lookup
         )
+
         registration_reference = build_registration_reference(
             registration_matches
         )
+
         print("\nRetrieved registration-class context:")
         print(registration_reference)
 
@@ -449,14 +518,25 @@ def main():
 
         explanation = explain_results(
             question,
-            sql,
             result_data
         )
 
-        print("\nNatural Language Answer:")
-        print("-" * 50)
-        print(explanation)
-        print("-" * 50)
+        if explanation is not None:
+            print("\nNatural Language Answer:")
+            print("-" * 50)
+            print(explanation)
+            print("-" * 50)
+
+        else:
+            print(
+                "\nQuery returned more than "
+                f"{MAX_EXPLANATION_ROWS} rows."
+            )
+
+            print(
+                "Skipping LLM explanation. "
+                "Results are available for structured presentation."
+            )
 
     except Exception as error:
         print(f"\nApplication error: {error}")
