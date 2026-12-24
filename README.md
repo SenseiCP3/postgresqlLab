@@ -344,4 +344,36 @@ NAME          ID              SIZE      PROCESSOR    CONTEXT    RUNNER      UNTI
 qwen3.5:4b    d8b0f5e9760c    3.1 GB    100% GPU     4096       llamacpp    4 minutes fromnow    
 ```
 To stop:  
-`ollama stop qwen3.5:4b`  
+`ollama stop qwen3.5:4b`
+
+## Optional: use Anthropic Haiku instead of Qwen
+
+`ask_database.py` chooses its model backend with the `LLM_PROVIDER` environment variable:
+
+| `LLM_PROVIDER` | Backend | Needs |
+|---|---|---|
+| `ollama` (default) | Local Qwen via Ollama | Ollama running with `qwen3.5:4b` |
+| `anthropic` | Anthropic API, `claude-haiku-5-5` | `ANTHROPIC_API_KEY` set |
+
+The Qwen setup above is unchanged, and it stays the default when `LLM_PROVIDER` is not set.
+
+1. Create an API key in the Anthropic Console (https://console.anthropic.com).
+2. Export the key in your shell. Do not commit it to git:
+   ```bash
+   export ANTHROPIC_API_KEY=sk-ant-...
+   ```
+   To make this persistent, add the line to `~/.bashrc`. Alternatively, store it in `.env` (ignored by git) and load it with `set -a; source .env; set +a`.
+3. Run with Haiku:
+   ```bash
+   LLM_PROVIDER=anthropic .venv/bin/python ask_database.py
+   ```
+4. Run with Qwen, as before:
+   ```bash
+   .venv/bin/python ask_database.py
+   ```
+
+Optional environment variables:
+- `ANTHROPIC_MODEL`: override the Claude model ID (default `claude-haiku-5-5`).
+- `OLLAMA_MODEL`: override the Ollama model tag (default `qwen3.5:4b`).
+
+Each question sent to Haiku makes two API calls, one to generate the SQL and one to explain the results, so it uses tokens.  

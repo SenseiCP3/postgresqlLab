@@ -1,10 +1,73 @@
+import csv
 import re
+from functools import lru_cache
+from pathlib import Path
+
 import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
 
+PROJECT_DIR = Path(__file__).parent
+MAKE_COUNTS_PATH = PROJECT_DIR / "config" / "vehicle_makes_counts.csv"
+
 ALLOWED_TABLES = {"registry.registrations"}
+
+# Every color word the question may use, mapped to the full set of
+# color codes that must be filtered together. Shared with ask_database.py.
+COLOR_VARIANTS = {
+    "black": ["BK", "LT BK", "DK BK"],
+    "blue": ["BL", "LT BL", "DK BL"],
+    "brown": ["BR", "LT BR", "DK BR"],
+    "gold": ["GL", "LT GL", "DK GL"],
+    "green": ["GR", "LT GR", "DK GR"],
+    "gray": ["GY", "LT GY", "DK GY"],
+    "grey": ["GY", "LT GY", "DK GY"],
+    "maroon": ["MR", "LT MR", "DK MR"],
+    "orange": ["OR", "LT OR", "DK OR"],
+    "pink": ["PK", "LT PK", "DK PK"],
+    "purple": ["PR", "LT PR", "DK PR"],
+    "red": ["RD", "LT RD", "DK RD"],
+    "tan": ["TN", "LT TN", "DK TN"],
+    "white": ["WH", "LT WH", "DK WH"],
+    "yellow": ["YW", "LT YW", "DK YW"],
+}
+
+
+@lru_cache(maxsize=1)
+def load_valid_makes():
+    """
+    Return the set of raw make values that exist in the database,
+    taken from the make counts file (about 7,600 values).
+    """
+    with MAKE_COUNTS_PATH.open(newline="", encoding="utf-8") as file:
+        return frozenset(row["make"].strip() for row in csv.DictReader(file))
+
+
+def column_literal_values(query, column_name):
+    """
+    Collect string literals compared to a column with = or IN.
+    Example: color = 'YW' or color IN ('YW', 'LT YW').
+    """
+    values = set()
+
+    for node in query.find_all(exp.EQ, exp.In):
+        if not (
+            isinstance(node.this, exp.Column)
+            and node.this.name.lower() == column_name
+        ):
+            continue
+
+        if isinstance(node, exp.In):
+            items = node.expressions
+        else:
+            items = [node.expression]
+
+        for item in items:
+            if isinstance(item, exp.Literal) and item.is_string:
+                values.add(item.this)
+
+    return values
 
 def extract_date_literal(expression):
     """
@@ -423,6 +486,74 @@ def validate_no_nested_aggregates(query):
     return True
 
 
+def validate_group_by(query):
+    """
+    Reject a SELECT that mixes aggregate and plain column projections
+    without a GROUP BY, e.g. SELECT r.county, COUNT(*) FROM ...
+    PostgreSQL rejects this at execution time; catch it earlier.
+    """
+    if query.args.get("group"):
+        return True
+
+    projections = query.expressions
+
+    has_aggregate = any(
+        projection.find(exp.AggFunc) is not None
+        for projection in projections
+    )
+
+    if not has_aggregate:
+        return True
+
+    for projection in projections:
+        if projection.find(exp.AggFunc) is None and projection.find(exp.Column):
+            raise ValueError(
+                f"Column {projection.sql(dialect='postgres')} must be "
+                "aggregated or listed in GROUP BY."
+            )
+
+    return True
+
+
+def validate_make_values(query):
+    """
+    Every make literal must be a raw make value that exists in the
+    database. Example: 'TOYOT' is valid; 'TOYOTA' is not.
+    """
+    valid_makes = load_valid_makes()
+
+    for value in column_literal_values(query, "make"):
+        if value not in valid_makes:
+            raise ValueError(
+                f"Make value '{value}' does not exist in the database. "
+                "Use the raw make codes from the manufacturer reference."
+            )
+
+    return True
+
+
+def validate_color_codes(question, query):
+    """
+    When the question names a color, the query must filter on the full
+    code family for that color (for example, yellow must include YW,
+    LT YW, and DK YW).
+    """
+    question_lower = question.lower()
+    used_colors = column_literal_values(query, "color")
+
+    for color, codes in COLOR_VARIANTS.items():
+        if not re.search(rf"\b{color}\b", question_lower):
+            continue
+
+        if not set(codes) <= used_colors:
+            raise ValueError(
+                f"The question asks about {color} vehicles. The color "
+                f"filter must include all of these codes: {', '.join(codes)}."
+            )
+
+    return True
+
+
 def validate_sql(sql):
     """
     While the user role should have limited to READ (SELECT) access only, this
@@ -455,6 +586,7 @@ def validate_sql(sql):
         raise ValueError("Only SELECT queries are allowed.")
 
     validate_no_nested_aggregates(query)
+    validate_group_by(query)
 
     for scope in traverse_scope(query):
         for _, (node, source) in scope.selected_sources.items():
@@ -483,6 +615,8 @@ def validate_business_rules(question, sql):
     query = statements[0]
 
     validate_date_intent(question, query)
+    validate_color_codes(question, query)
+    validate_make_values(query)
 
     if not re.search(r"\b(percent|percentage|%)\b", question_lower):
         return True

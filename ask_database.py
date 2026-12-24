@@ -1,10 +1,11 @@
 import csv
 import re
-import requests
 import psycopg
 
 from pathlib import Path
+from llm_providers import get_provider
 from sql_validator import (
+    COLOR_VARIANTS,
     validate_sql,
     enforce_row_limit,
     validate_business_rules,
@@ -19,8 +20,8 @@ from sqlglot.errors import ParseError
 PROJECT_DIR = Path(__file__).parent
 CONFIG_DIR = PROJECT_DIR / "config"
 
-OLLAMA_URL = "http://localhost:11434/api/chat"
-OLLAMA_MODEL = "qwen3.5:4b"
+# Model backend is chosen via LLM_PROVIDER (ollama | anthropic).
+# See llm_providers.py.
 
 DB_CONFIG = {
     "host": "localhost",
@@ -34,23 +35,9 @@ STATEMENT_TIMEOUT = "30s"
 MAX_ROWS = 500
 MAX_EXPLANATION_ROWS = 20
 
-COLOR_VARIANTS = {
-    "black": ["BK", "LT BK", "DK BK"],
-    "blue": ["BL", "LT BL", "DK BL"],
-    "brown": ["BR", "LT BR", "DK BR"],
-    "gold": ["GL", "LT GL", "DK GL"],
-    "green": ["GR", "LT GR", "DK GR"],
-    "gray": ["GY", "LT GY", "DK GY"],
-    "grey": ["GY", "LT GY", "DK GY"],
-    "maroon": ["MR", "LT MR", "DK MR"],
-    "orange": ["OR", "LT OR", "DK OR"],
-    "pink": ["PK", "LT PK", "DK PK"],
-    "purple": ["PR", "LT PR", "DK PR"],
-    "red": ["RD", "LT RD", "DK RD"],
-    "tan": ["TN", "LT TN", "DK TN"],
-    "white": ["WH", "LT WH", "DK WH"],
-    "yellow": ["YW", "LT YW", "DK YW"],
-}
+# COLOR_VARIANTS is imported from sql_validator.py.
+
+MAX_SQL_ATTEMPTS = 2
 
 
 # ==================================================
@@ -90,8 +77,9 @@ def find_manufacturer_matches(question, lookup):
     for entry in lookup:
         manufacturer = entry["manufacturer"].strip().lower()
 
+        # Allow a plural form, e.g. "toyotas" matches "Toyota".
         if re.search(
-            rf"\b{re.escape(manufacturer)}\b",
+            rf"\b{re.escape(manufacturer)}(?:s|es)?\b",
             question_lower
         ):
             matches.append(entry)
@@ -298,44 +286,66 @@ REGISTRATION CLASS REFERENCE:
 
 
 # ==================================================
-# OLLAMA API
+# SQL GENERATION
 # ==================================================
 
-def ask_ollama(messages, num_predict=256):
-    payload = {
-        "model": OLLAMA_MODEL,
-        "messages": messages,
-        "think": False,
-        "stream": False,
-        "options": {
-            "num_predict": num_predict
-        }
-    }
+def strip_code_fences(text):
+    """
+    Remove Markdown code fences (```sql ... ```) if a model adds them.
+    Plain SQL is returned unchanged.
+    """
+    text = text.strip()
 
-    response = requests.post(
-        OLLAMA_URL,
-        json=payload,
-        timeout=(10, 300)
+    match = re.fullmatch(
+        r"```[a-zA-Z]*\s*\n?(.*?)\n?```",
+        text,
+        flags=re.DOTALL,
     )
 
-    response.raise_for_status()
-
-    return response.json()["message"]["content"].strip()
+    return match.group(1).strip() if match else text
 
 
-def generate_sql(question, system_prompt):
-    messages = [
-        {
-            "role": "system",
-            "content": system_prompt
-        },
-        {
-            "role": "user",
-            "content": question
-        }
-    ]
+def generate_sql(question, system_prompt, provider):
+    sql = provider.chat(
+        system_prompt,
+        question,
+        max_tokens=768,
+    )
 
-    return ask_ollama(messages, num_predict=768)
+    return strip_code_fences(sql)
+
+
+def generate_and_execute(question, system_prompt, provider):
+    """
+    Generate SQL and execute it. If validation rejects the SQL, send the
+    rejection reason back to the model and ask for one corrected query.
+    Database errors (psycopg) are not retried.
+    """
+    feedback = None
+
+    for attempt in range(1, MAX_SQL_ATTEMPTS + 1):
+        if feedback is None:
+            prompt = question
+        else:
+            prompt = (
+                f"{question}\n\n"
+                f"Your previous SQL was rejected: {feedback}\n"
+                "Return one corrected SELECT statement that fixes this."
+            )
+
+        sql = generate_sql(prompt, system_prompt, provider)
+
+        try:
+            return execute_sql(sql, question)
+
+        except ValueError as error:
+            feedback = str(error)
+            print(f"\nAttempt {attempt} rejected: {feedback}")
+
+    raise ValueError(
+        f"No valid SQL after {MAX_SQL_ATTEMPTS} attempts. "
+        f"Last error: {feedback}"
+    )
 
 
 # ==================================================
@@ -408,7 +418,7 @@ def execute_sql(sql, question):
 # RESULT EXPLANATION
 # ==================================================
 
-def explain_results(question, result_data):
+def explain_results(question, result_data, provider):
     """
     Ask the LLM to explain small query results.
 
@@ -446,16 +456,11 @@ Database results:
 Explain these results concisely.
 """
 
-    return ask_ollama([
-        {
-            "role": "system",
-            "content": system_prompt
-        },
-        {
-            "role": "user",
-            "content": user_prompt
-        }
-    ], num_predict=512)
+    return provider.chat(
+        system_prompt,
+        user_prompt,
+        max_tokens=512,
+    )
 
 
 # ==================================================
@@ -464,6 +469,9 @@ Explain these results concisely.
 
 def main():
     try:
+        provider = get_provider()
+        print(f"\nUsing LLM provider: {provider.name} ({provider.model})")
+
         schema, manufacturer_lookup, registration_lookup = load_configuration()
 
         question = input(
@@ -512,13 +520,16 @@ def main():
             registration_reference
         )
 
-        sql = generate_sql(question, system_prompt)
-
-        sql, result_data = execute_sql(sql, question)
+        sql, result_data = generate_and_execute(
+            question,
+            system_prompt,
+            provider
+        )
 
         explanation = explain_results(
             question,
-            result_data
+            result_data,
+            provider
         )
 
         if explanation is not None:
