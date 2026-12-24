@@ -8,16 +8,34 @@ Stores vehicle registration records.
 
 Columns:
 - registration_id: bigint, primary key, automatically generated
-- record_type: varchar(10), record category (e.g. VEH, TRL, BOAT, SNOW)
+- record_type: varchar(10), DMV record category:
+  VEH = vehicle records (includes cars, motorcycles, trucks, etc.)
+  TRL = trailer records
+  BOAT = boat records
+  SNOW = snowmobile records
 - vin: varchar(30), vehicle identification number
-- registration_class: varchar(20)
+- registration_class: varchar(20), DMV registration or plate
+  classification code. Examples include:
+  PAS = passenger
+  COM = commercial
+  MOT = motorcycle
+  ATV = all-terrain vehicle
+  This describes the registration classification, not necessarily
+  the physical vehicle body type.
 - city: varchar(100)
 - state: char(2)
 - zip: varchar(10), ZIP code stored as text
 - county: varchar(100)
 - model_year: integer
 - make: varchar(50), vehicle manufacturer
-- body_type: varchar(50)
+- body_type: varchar(50), physical vehicle body type code.
+  Examples include:
+  MCY = motorcycle
+  SUBN = SUV/suburban
+  4DSD = four-door sedan
+  PICK = pickup truck
+  VAN = van
+  This describes the physical vehicle type, not the registration class.
 - fuel_type: varchar(30)
 - unladen_weight: bigint
 - maximum_gross_weight: bigint
