@@ -16,6 +16,7 @@ There are 2 labs in this repo.
 6. Phase 6 — User interface
    Build a simple Streamlit application to display questions, SQL, results and explanations.
 
+![The natural-language workflow build out...](image.png)
 
 - Lab 2 to demonstrate the use of timescaledb extention of PostgreSQL to manage high frequency, time-series type of data.
 

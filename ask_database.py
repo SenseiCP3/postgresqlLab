@@ -2,7 +2,7 @@
 import psycopg
 import requests
 from pathlib import Path
-from sql_validator import validate_sql
+from sql_validator import validate_sql, enforce_row_limit
 
 # --------------------------------------------------
 # Load database configuration and business glossary
@@ -113,6 +113,8 @@ except Exception as e:
     print(f"\nSQL validation: REJECTED — {e}")
     raise SystemExit(1)
 
+# Enrich SQL with limit of returned rows
+sql = enforce_row_limit(sql)
 
 print("\nGenerated SQL:")
 print("-" * 50)
@@ -136,7 +138,8 @@ try:
             cur.execute("SET LOCAL statement_timeout = '30s'")
             cur.execute(sql)
 
-            rows = cur.fetchall()
+            # rows = cur.fetchall() # disallow expensive operation
+            rows = cur.fetchmany(500)
 
             print("\nQuery Results:")
             print("-" * 50)
