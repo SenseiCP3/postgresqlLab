@@ -127,9 +127,11 @@ Create a PostgreSQL role named after your Linux user. It has no password, so it 
 - `sudo service postgresql start`
 - `sudo service postgresql stop`
 - `sudo service postgresql status`
-
-- `psql -d lab -c '\dt'` or  
-- Run in prompt `psql -d lab` :  
+- `psql -U vehicle_reader -d vehicle_registry -c '\dt'`  for lab 1  
+- `psql -d lab -c '\dt'` for lab 2
+- Run in postgresql shell:  
+  `psql -U vehicle_reader -d vehicle_registry`  for lab 1  
+  `psql -d lab`  for lab 2  
   `\dt` List tables in current schema  
   `\dt *.*`	List tables across all schemas  
   `\dx` show extensions  
