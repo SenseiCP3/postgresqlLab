@@ -1,8 +1,9 @@
 # Self-contained local AI + PostgreSQL
 
-There are 2 labs in this repo.
+A lab that demonstrates a local AI (Qwen running under Ollama) answering natural-language questions about New York DMV vehicle registration data stored in PostgreSQL.
 
-## Lab 1 -- to demonstrate the use of a local AI, backed by the data source from New York DMV vehicle registration information, persisted in PostgreSQL.
+## Lab 1 -- local AI backed by New York DMV vehicle registration data, persisted in PostgreSQL
+
 1. Phase 1 — Infrastructure
    PostgreSQL, Ollama, Qwen and database access.
 2. Phase 2 — Basic Text-to-SQL
@@ -24,6 +25,7 @@ There are 2 labs in this repo.
 3. SQLGlot validation: We introduced SQLGlot to parse generated SQL and inspect its structure, enforce SELECT-only queries, restrict table access, reject unsafe statements, and apply row limits.
 4. Business-rule validation: We added custom checks beyond basic SQL syntax, including date-boundary validation for monthly and yearly percentage calculations, numerator/denominator relationships, and checks involving nested SQL expressions.
 5. Incorrect interpretation of business terminology: Qwen confused record categories, registration classes, and physical body types, so we introduced lookup references and explicit classification rules to guide its SQL generation.
+
 The bigger lesson: Qwen can generate syntactically valid SQL that is still logically wrong. We're building multiple guardrails—prompt instructions, structured lookup context, SQLGlot validation, and custom business-rule validation—to catch those mistakes before SQL reaches PostgreSQL.
 
 ### Example User Prompts:
@@ -38,131 +40,68 @@ The bigger lesson: Qwen can generate syntactically valid SQL that is still logic
 - Which 10 counties have the highest number of vehicle registrations?
 - How many vehicle registrations are there for each fuel type?
 
-## Lab 2 -- to demonstrate the use of timescaledb extention of PostgreSQL to manage high frequency, time-series type of data.
+## Prerequisites
 
-
-### Checklist for setting up a PostgreSQL 18 + TimescaleDB + Python playground.
-
-Work through the steps in order. Tick each box as you go.
-
-No passwords are used. The lab is local only: you connect through the Unix socket as your own Linux user.
-
-#### 1. System packages (apt)
-
-- [ ] Update package lists
+- PostgreSQL 18, Python venv support, and pip:
   ```bash
   sudo apt update
-  ```
-- [ ] Install PostgreSQL 18, Python venv support, and pip
-  ```bash
   sudo apt install -y postgresql-18 postgresql-contrib python3-venv python3-pip
-  ```
-- [ ] Start PostgreSQL
-  ```bash
   sudo service postgresql start
   ```
-  > WSL2 note: if `service` doesn't work, check whether systemd is enabled in `/etc/wsl.conf`. You may need to start it manually each time you open a terminal.
-
-#### 2. Create your database role and database
-
-Create a PostgreSQL role named after your Linux user. It has no password, so it can only be used from this machine by you.
-
-- [ ] Create the role (superuser, because `CREATE EXTENSION timescaledb` needs it)
-  ```bash
-  sudo -u postgres createuser --superuser $USER
-  ```
-- [ ] Create the lab database
-  ```bash
-  createdb lab
-  ```
-- [ ] Test the login (no password asked)
-  ```bash
-  psql -d lab -c "SELECT version();"
-  ```
-
-#### 3. Python virtual environment
-
-- [ ] Go to the project folder
-  ```bash
-  cd ~/projects/postgresqlLab
-  ```
-- [ ] Create the venv
+  > WSL2 note: if `service` doesn't work, check whether systemd is enabled in `/etc/wsl.conf`.
+- Python environment, from the project folder:
   ```bash
   python3 -m venv .venv
-  ```
-- [ ] Activate it (do this every time you open a new terminal)
-  ```bash
   source .venv/bin/activate
-  ```
-- [ ] Install Python requirements
-  ```bash
   pip install -r requirements.txt
   ```
-
-#### 4. TimescaleDB extension
-
-- [ ] Add the Timescale apt repository and install TimescaleDB for PostgreSQL 18.
-  Follow the current steps on the official install page (docs.timescale.com), since the repo commands change over time. The package name is `timescaledb-2-postgresql-18`.
-- [ ] Run the tuning helper (it edits `postgresql.conf` for you)
-  ```bash
-  sudo timescaledb-tune --quiet --yes
-  ```
-- [ ] Restart PostgreSQL
-  ```bash
-  sudo service postgresql restart
-  ```
-- [ ] Enable the extension in your lab database
-  ```bash
-  psql -d lab -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
-  ```
-- [ ] Confirm it's installed
-  ```bash
-  psql -d lab -c "\dx"
-  ```
-
-#### 5. Check the Python connection
-
-- [ ] With the venv active, run:
-  ```bash
-  python check_connection.py
-  ```
-  You should see the PostgreSQL version and the TimescaleDB version printed.
-
----
+- Ollama and Qwen (see [Local LLM setup](#local-llm-setup-based-on-laptop-cpugpumem-spec)).
 
 ## Project files
 
-- `requirements.txt`: `psycopg[binary]` (PostgreSQL driver for Python)
-- `.venv/`: the virtual environment (ignored by git)
-- `check_connection.py`: tests the connection from step 5
+- `ask_database.py`: the natural-language question entry point (Text-to-SQL, validation, execution).
+- `llm_providers.py`: model backends (Ollama/Qwen by default, optional Anthropic Haiku).
+- `sql_validator.py`: SQLGlot-based validation and business-rule checks.
+- `inspect_monthly_sql.py`: debugging helper that prints the SQLGlot parse tree for the monthly comparison query.
+- `config/`: schema, column descriptions, and lookup references used to guide SQL generation.
+- `image.png`: workflow diagram.
+- `requirements.txt`: Python dependencies.
+- `tests/`: test scripts, see [Running tests](#running-tests).
 
-## Troubleshooting
+## Quick Commands
 
-- **Connection refused / could not connect to socket:** PostgreSQL isn't running. Run `sudo service postgresql start`.
-- **`role "<name>" does not exist`:** the role from step 2 wasn't created. Re-run the `createuser` command.
-- **TimescaleDB not listed in `\dx`:** check that `shared_preload_libraries` includes `timescaledb` in `postgresql.conf`, then restart.
-- **Only use this setup locally.** The role has no password, so don't expose the PostgreSQL port to a network.
-
-## Quick Commands:
 - `sudo service postgresql start`
 - `sudo service postgresql stop`
 - `sudo service postgresql status`
-- `psql -U vehicle_reader -d vehicle_registry -c '\dt'`  for lab 1  
-- `psql -d lab -c '\dt'` for lab 2
-- Run in postgresql shell:  
-  `psql -U vehicle_reader -d vehicle_registry`  for lab 1  
-  `psql -d lab`  for lab 2  
-  `\dt` List tables in current schema  
-  `\dt *.*`	List tables across all schemas  
-  `\dx` show extensions  
-  `\d table_name`	Show table structure  
-  `\dt+`	List tables with additional details  
-  `\dn` 	List schemas  
-  `\l`  	List databases  
-  `\c database_name` 	Connect to a database  
+- `psql -U vehicle_reader -d vehicle_registry -c '\dt'`
+- Run in postgresql shell:
+  `psql -U vehicle_reader -d vehicle_registry`
+  - `\dt` List tables in current schema
+  - `\dt *.*` List tables across all schemas
+  - `\dx` show extensions
+  - `\d table_name` Show table structure
+  - `\dt+` List tables with additional details
+  - `\dn` List schemas
+  - `\l` List databases
+  - `\c database_name` Connect to a database
+
+## Running tests
+
+Run these from the project root, with the venv active.
+
+Unit tests (no running services needed):
+```bash
+python -m unittest tests.test_sql_validation tests.test_validator_rules
+```
+
+Manual smoke tests (need PostgreSQL and/or Ollama running):
+```bash
+python tests/test_postgres.py   # checks the vehicle_reader database login and sample rows
+python tests/test_ollama.py     # asks Qwen for SQL through the Ollama API
+```
 
 # Lab 1 NY DMV Registration record
-## PostGreSQL manual ingestion from .csv file
+## PostgreSQL manual ingestion from .csv file
 
 Run interactive mode:
 ```
@@ -358,11 +297,7 @@ To stop:
 The Qwen setup above is unchanged, and it stays the default when `LLM_PROVIDER` is not set.
 
 1. Create an API key in the Anthropic Console (https://console.anthropic.com).
-2. Export the key in your shell. Do not commit it to git:
-   ```bash
-   export ANTHROPIC_API_KEY=sk-ant-...
-   ```
-   To make this persistent, add the line to `~/.bashrc`. Alternatively, store it in `.env` (ignored by git) and load it with `set -a; source .env; set +a`.
+2. Make the key available to the script as the `ANTHROPIC_API_KEY` environment variable. Do not commit it to git.
 3. Run with Haiku:
    ```bash
    LLM_PROVIDER=anthropic .venv/bin/python ask_database.py
@@ -376,4 +311,9 @@ Optional environment variables:
 - `ANTHROPIC_MODEL`: override the Claude model ID (default `claude-haiku-5-5`).
 - `OLLAMA_MODEL`: override the Ollama model tag (default `qwen3.5:4b`).
 
-Each question sent to Haiku makes two API calls, one to generate the SQL and one to explain the results, so it uses tokens.  
+Each question sent to Haiku makes two API calls, one to generate the SQL and one to explain the results, so it uses tokens.
+
+## Troubleshooting
+
+- **Connection refused / could not connect to socket:** PostgreSQL isn't running. Run `sudo service postgresql start`.
+- **Only use this setup locally.** Keep the PostgreSQL port and Ollama off any network you don't control.
