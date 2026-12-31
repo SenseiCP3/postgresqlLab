@@ -2,7 +2,7 @@
 
 A lab that demonstrates a local AI (Qwen running under Ollama) answering natural-language questions about New York DMV vehicle registration data stored in PostgreSQL.
 
-## Lab 1 -- local AI backed by New York DMV vehicle registration data, persisted in PostgreSQL
+## Lab Overview: Local AI backed by New York DMV vehicle registration data, persisted in PostgreSQL
 
 1. Phase 1 — Infrastructure
    PostgreSQL, Ollama, Qwen and database access.
@@ -100,15 +100,32 @@ python tests/test_postgres.py   # checks the vehicle_reader database login and s
 python tests/test_ollama.py     # asks Qwen for SQL through the Ollama API
 ```
 
-# Lab 1 NY DMV Registration record
+# NY DMV Registration record
 ## PostgreSQL manual ingestion from .csv file
+Download from:
+`https://data.ny.gov/Transportation/ALL-CAR-REGISTRATIONS/dafn-fsu9/about_data`
 
-Run interactive mode:
+Now put on your DBA hat and setup some tables.  
+Assume you already have a postgres db `vehicle_registry` set up, run interactive mode:
 ```
 sudo -u postgres psql -d vehicle_registry
 ```
 
-Create an intermediate "staging" table to sanitize data prior to import...
+Create the owner role for the new DB, still as `postgres`:
+```
+CREATE ROLE vehicle_admin
+WITH LOGIN
+PASSWORD 'replace_with_a_strong_password';
+
+ALTER DATABASE vehicle_registry OWNER TO vehicle_admin;
+```
+
+Connect as `vehicle_admin`. Every remaining step (staging, registry, insert, verify) runs as this role, so the owner of every object is the same:
+```
+psql -h localhost -U vehicle_admin -d vehicle_registry
+```
+
+We *could* directly dump the raw data in, but we should try to validate and sanitize the data prior.  This part is crucial because we need to do some howework on what we are dealing with (e.g. date format, zipcodes can be prefixed with '0', enumerations of DMV code definitions on body_type/fuel_type/color, or if fields can be nullable, Y/N translates to bool, etc) with data inconsistencies that mess up our import.  Let's take all of them in as TEXT so we can examine.  Create an intermediate "staging" table:
 ```
 CREATE SCHEMA staging;
 
@@ -144,25 +161,7 @@ WITH (
 );
 ```
 
-
-Grant ownership and schema permissions:
-```
-CREATE ROLE vehicle_admin
-WITH LOGIN
-PASSWORD 'replace_with_a_strong_password';
-
-ALTER DATABASE vehicle_registry OWNER TO vehicle_admin;
-GRANT ALL ON SCHEMA registry TO vehicle_admin;
-GRANT ALL ON SCHEMA staging TO vehicle_admin;
-```
-
-Access interactive psql via user role: `vehicle_admin` 
-```
-psql -h localhost -U vehicle_admin -d vehicle_registry
-```
-
-
-Create the actual store "registry" table  to recieve post sanitized data from "staging" table:
+Create the actual store "registry" table  to recieve post-sanitized data from "staging" table:
 ```
 CREATE SCHEMA IF NOT EXISTS registry;
 
@@ -261,6 +260,28 @@ vehicle_registry=> SELECT COUNT(*) FROM registry.registrations;
 ----------
  12543659
 (1 row)
+```
+
+## Read-only role for the app: vehicle_reader
+
+The app, `tests/test_postgres.py`, and `tests/test_ollama.py` connect as `vehicle_reader`. This role can read the registry data but cannot change it. It is the last line of defense: if Qwen or Haiku generates SQL that would update or delete records, SQLGlot validation should reject it first, and PostgreSQL then refuses the write because this role has no INSERT, UPDATE, DELETE, or DDL privileges. Create it after `registry.registrations` exists, running as `vehicle_admin`:
+```
+CREATE ROLE vehicle_reader
+WITH LOGIN
+PASSWORD 'replace_with_a_strong_password';
+
+GRANT CONNECT ON DATABASE vehicle_registry TO vehicle_reader;
+GRANT USAGE ON SCHEMA registry TO vehicle_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA registry TO vehicle_reader;
+```
+
+The app connects without a password, so give libpq the password through `PGPASSWORD` or `~/.pgpass` (format `localhost:5432:vehicle_registry:vehicle_reader:<password>`).
+
+Verify that reads work and writes are refused:
+```
+psql -h localhost -U vehicle_reader -d vehicle_registry -c 'SELECT COUNT(*) FROM registry.registrations;'
+psql -h localhost -U vehicle_reader -d vehicle_registry -c 'DELETE FROM registry.registrations;'
+# expected: ERROR:  permission denied for table registrations
 ```
 
 ## Local LLM setup based on laptop CPU/GPU/MEM spec:
